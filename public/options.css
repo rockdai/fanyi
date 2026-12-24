@@ -71,6 +71,12 @@ nav button.active > span { color: #25634f; }
 .card-actions { display: flex; align-items: center; gap: 12px; margin-top: 20px; }
 .secondary-button { padding: 8px 13px; border: 1px solid #cfdcd5; border-radius: 8px; color: #315f50; background: white; cursor: pointer; font-size: 12px; font-weight: 700; }
 .secondary-button:disabled { opacity: .5; cursor: wait; }
+#translated-sites { margin: 0; padding: 0; list-style: none; max-height: 320px; overflow-y: auto; }
+#translated-sites li { display: flex; align-items: center; gap: 12px; border-top: 1px solid #edf1ef; padding: 12px 0; }
+#translated-sites strong { flex: 1; overflow-wrap: anywhere; font-size: 14px; }
+#translated-sites button { flex-shrink: 0; }
+#translated-sites button:hover { background: #f2f9f5; border-color: #43836b; }
+#no-translated-sites { padding: 16px; border-radius: 10px; background: #f4f8f6; color: #61766e; }
 #test-result { color: #6e827a; font-size: 12px; }
 .preview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .preview-card { min-height: 135px; padding: 14px; border: 1px solid #dfe7e2; border-radius: 12px; display: flex; flex-direction: column; gap: 10px; cursor: pointer; transition: .2s; }

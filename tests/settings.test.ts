@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chineseScript, isSameLanguage, isSiteExcluded, mergeSettings, normalizeDomain } from "../src/settings";
+import { chineseScript, isSameLanguage, isSiteExcluded, mergeSettings, normalizeDomain, pageTranslationKey, translatedHosts } from "../src/settings";
 
 describe("site exclusion", () => {
   it("normalizes URL-like input", () => {
@@ -22,9 +22,23 @@ describe("selection languages", () => {
 
 describe("page translation switch", () => {
   it("stays off unless it was turned on, whatever the translate-to-bottom option says", () => {
-    expect(mergeSettings({})).toMatchObject({ pageTranslationEnabled: false });
-    expect(mergeSettings({ translateFullPage: true })).toMatchObject({ pageTranslationEnabled: false });
-    expect(mergeSettings({ pageTranslationEnabled: true })).toMatchObject({ pageTranslationEnabled: true });
+    expect(translatedHosts({})).toEqual([]);
+    expect(translatedHosts({ translateFullPage: true })).toEqual([]);
+    expect(translatedHosts({ pageTranslationEnabled: true })).toEqual([]);
+    expect(translatedHosts({ [pageTranslationKey("example.com")]: true })).toEqual(["example.com"]);
+  });
+
+  it("keeps paths and protocols together but separates subdomains and non-default ports", () => {
+    const key = (url: string) => pageTranslationKey(new URL(url).host);
+    const stored = {
+      [key("https://Example.com:443/news")]: true,
+      [key("http://example.com/about?q=1")]: true,
+      [key("https://www.example.com/")]: true,
+      [key("https://example.com:8443/")]: true,
+      [key("https://off.example.com/")]: false,
+      [pageTranslationKey("")]: true,
+    };
+    expect(translatedHosts(stored)).toEqual(["example.com", "example.com:8443", "www.example.com"]);
   });
 });
 

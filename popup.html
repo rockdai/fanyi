@@ -45,10 +45,11 @@
 
       <p class="service-hint" id="provider-hint" hidden>还没有填写 API Key，<button id="open-key-settings">前往设置</button></p>
 
-      <button class="action-button" id="translate-page" aria-pressed="false">翻译</button>
+      <p class="site-scope" id="site-scope">网页翻译仅对 <strong id="site-host"></strong> 生效</p>
+      <button class="action-button" id="translate-page" aria-pressed="false" aria-describedby="site-scope">翻译</button>
 
       <footer class="app-footer">
-        <span><kbd>⌥</kbd><kbd>⇧</kbd><kbd>F</kbd> 快速翻译网页</span>
+        <span><kbd>⌥</kbd><kbd>⇧</kbd><kbd>F</kbd> 切换本站翻译</span>
         <button id="open-options">更多设置 <span>→</span></button>
       </footer>
     </main>

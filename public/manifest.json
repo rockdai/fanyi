@@ -48,7 +48,7 @@
         "default": "Alt+Shift+F",
         "mac": "Alt+Shift+F"
       },
-      "description": "开启或关闭网页翻译"
+      "description": "开启或关闭本站网页翻译"
     },
     "translate-selection": {
       "suggested_key": {

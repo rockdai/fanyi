@@ -22,7 +22,7 @@ function syncContextMenu(): void {
     void getSettings().then(({ contextMenuEnabled }) => {
       if (!contextMenuEnabled) return;
       chrome.contextMenus.create({ id: SELECTION_MENU_ID, title: "使用 fanyi 翻译“%s”", contexts: ["selection"] });
-      chrome.contextMenus.create({ id: PAGE_MENU_ID, title: "使用 fanyi 翻译网页", contexts: ["page", "image", "link", "editable"] });
+      chrome.contextMenus.create({ id: PAGE_MENU_ID, title: "使用 fanyi 开启或关闭本站翻译", contexts: ["page", "image", "link", "editable"] });
     });
   });
 }

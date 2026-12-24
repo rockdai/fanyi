@@ -1,5 +1,5 @@
 import type { RuntimeMessage, TranslationResponse } from "./messages";
-import { DEFAULT_SETTINGS, getSettings, saveSettings, SOURCE_LANGUAGES, TARGET_LANGUAGES, type Settings } from "./settings";
+import { DEFAULT_SETTINGS, getSettings, isSiteExcluded, normalizeDomain, PAGE_TRANSLATION_PREFIX, saveSettings, setPageTranslation, SOURCE_LANGUAGES, TARGET_LANGUAGES, translatedHosts, type Settings } from "./settings";
 
 type SettingInput = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
@@ -20,6 +20,8 @@ const apiModel = document.querySelector<HTMLInputElement>("#api-model")!;
 const fontScale = document.querySelector<HTMLInputElement>("#font-scale")!;
 const fontScaleOutput = document.querySelector<HTMLOutputElement>("#font-scale-output")!;
 const excludedSites = document.querySelector<HTMLTextAreaElement>("#excluded-sites")!;
+const translatedSites = document.querySelector<HTMLUListElement>("#translated-sites")!;
+const noTranslatedSites = document.querySelector<HTMLElement>("#no-translated-sites")!;
 const saveState = document.querySelector<HTMLElement>("#save-state")!;
 const openAISettings = document.querySelector<HTMLElement>("#openai-settings")!;
 const testButton = document.querySelector<HTMLButtonElement>("#test-provider")!;
@@ -85,6 +87,47 @@ function showToast(message: string): void {
   toastTimer = window.setTimeout(() => toast.classList.remove("visible"), 2200);
 }
 
+function siteRow(host: string, excluded: boolean): HTMLLIElement {
+  const row = document.createElement("li");
+  const name = document.createElement("strong");
+  name.textContent = host;
+  row.append(name);
+  if (excluded) {
+    const badge = document.createElement("span");
+    badge.className = "local-badge";
+    badge.textContent = "已排除，暂停翻译";
+    row.append(badge);
+  }
+  const button = document.createElement("button");
+  button.className = "secondary-button";
+  button.textContent = "关闭网页翻译";
+  button.setAttribute("aria-label", `关闭 ${host} 的网页翻译`);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await setPageTranslation(host, false);
+      flashSaved();
+    } catch {
+      button.disabled = false;
+      showToast("无法关闭该网站的翻译，请重试");
+    }
+  });
+  row.append(button);
+  return row;
+}
+
+async function renderSites(): Promise<void> {
+  const stored = await chrome.storage.local.get<Partial<Settings> & Record<string, unknown>>(null);
+  const hosts = translatedHosts(stored);
+  translatedSites.replaceChildren(...hosts.map((host) => siteRow(host, isSiteExcluded(normalizeDomain(host), stored.excludedSites ?? []))));
+  noTranslatedSites.hidden = hosts.length > 0;
+}
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local" || !document.querySelector("#sites.active")) return;
+  if (changes.excludedSites || Object.keys(changes).some((key) => key.startsWith(PAGE_TRANSLATION_PREFIX))) void renderSites();
+});
+
 async function persist(patch: Partial<Settings>, input?: SettingInput): Promise<void> {
   if (!ready) return;
   const committedValue = input?.value;
@@ -105,6 +148,7 @@ document.querySelectorAll<HTMLButtonElement>("nav button[data-section]").forEach
     document.querySelectorAll(".settings-section").forEach((item) => item.classList.toggle("active", item.id === section));
     document.querySelector<HTMLElement>("#section-title")!.textContent = sectionMeta[section].title;
     document.querySelector<HTMLElement>("#section-description")!.textContent = sectionMeta[section].description;
+    if (section === "sites") void renderSites();
     history.replaceState(null, "", `#${section}`);
   });
 });
