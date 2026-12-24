@@ -1,6 +1,6 @@
 {
   "name": "fanyi-extension",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Open-source AI-powered page and selection translation browser extension",
