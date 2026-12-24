@@ -1,6 +1,6 @@
 import { TRANSLATE_PORT, type PageStateResponse, type RuntimeMessage, type TranslationResponse } from "./messages";
 import { batchSizeFor, breakSentences, leadingCount, splitText } from "./paragraphs";
-import { chineseScript, DEFAULT_SETTINGS, getSettings, isSameLanguage, isSiteExcluded, saveSettings, SOURCE_LANGUAGES, TARGET_LANGUAGES, type LanguageOption, type Settings } from "./settings";
+import { chineseScript, DEFAULT_SETTINGS, getPageSettings, isSameLanguage, isSiteExcluded, pageTranslationKey, saveSettings, setPageTranslation, SOURCE_LANGUAGES, TARGET_LANGUAGES, type LanguageOption, type Settings } from "./settings";
 
 const BLOCK_SELECTOR = "p, li, blockquote, figcaption, h1, h2, h3, h4, h5, h6, td, th, dd";
 const TEXT_SELECTOR = "div, span, a, dt, label, summary, small, strong, em, b, i";
@@ -39,18 +39,21 @@ function readableFrame(): boolean {
   return topFrame || (window.innerWidth >= MIN_FRAME_WIDTH && window.innerHeight >= MIN_FRAME_HEIGHT);
 }
 
-// 排除站点按用户看到的那个网站算，子框架要跟着顶层页面的主机名走
-function pageHostname(): string {
+// 子框架只跟随顶层网站，顶层来源不可见时不能套用框架自己的开关。
+function pageSite(): Pick<Location, "host" | "hostname"> {
+  if (topFrame) return location;
   const ancestors = location.ancestorOrigins;
-  const top = ancestors.length ? ancestors[ancestors.length - 1] : "";
-  if (!top) return location.hostname;
   try {
-    return new URL(top).hostname;
+    return new URL(ancestors[ancestors.length - 1]);
   } catch {
-    return location.hostname;
+    return { host: "", hostname: "" };
   }
 }
 
+const { host, hostname } = pageSite();
+const siteKey = pageTranslationKey(host);
+let enabled = false;
+let siteRevision = 0;
 let settings: Settings = DEFAULT_SETTINGS;
 let active = false;
 let translating = false;
@@ -125,8 +128,8 @@ function isContentMutation({ target }: MutationRecord): boolean {
 function refreshPageState(): PageStateResponse {
   const inPlaceCount = refreshInPlaceTranslations();
   return {
-    // 正在翻译的页面一律报告开关已开，开关的写入是异步的，中途广播的状态不能倒退回未开启
-    enabled: settings.pageTranslationEnabled || pageTranslationOn(),
+    host,
+    enabled,
     active,
     translating,
     supported,
@@ -548,7 +551,7 @@ function translatePage(reset: boolean, scan = startScan()): Promise<PageStateRes
 }
 
 async function startTranslation(reset: boolean, scan: Scan): Promise<PageStateResponse> {
-  if (!supported) return refreshPageState();
+  if (!enabled) return refreshPageState();
   // 框架小到读不了就不翻译；若是重启，先把旧译文和运行状态清掉，框架撑开后才会按最新设置重来
   if (!readableFrame()) {
     if (reset) stopTranslation();
@@ -654,23 +657,51 @@ function pageTranslationOn(): boolean {
 
 function stopTranslation(): void {
   active = false;
+  startup = null;
   removePageTranslations();
   notifyState();
 }
 
-async function togglePage(): Promise<PageStateResponse> {
-  // 网页翻译是全局开关，其他标签页和之后打开的网页都跟着这个状态走
-  // 开关已打开就一律关掉它，本页可能因为语言相同而没有译文，同样要能从这里关
-  if (settings.pageTranslationEnabled || pageTranslationOn()) {
-    settings = await saveSettings({ pageTranslationEnabled: false });
+function setPageEnabled(next: boolean): void {
+  if (enabled === next) return;
+  siteRevision += 1;
+  enabled = next;
+  if (!enabled) {
     stopTranslation();
-    return refreshPageState();
+    return;
   }
-  // 先启动再写开关：translatePage 会同步登记 startup，本框架不会被存储回调重复启动
-  // 顶层自己可能因为语言相同而不翻译，但正文可能在框架里，开关仍然要打开
-  const running = translatePage(false);
-  settings = await saveSettings({ pageTranslationEnabled: true });
-  await running;
+  // 即使本页语言相同而跳过翻译，弹窗也要能关闭这个网站的开关。
+  notifyState();
+  void translatePage(false);
+}
+
+async function refreshSettings(restart = false): Promise<void> {
+  const revision = siteRevision;
+  const { settings: nextSettings, enabled: listed } = await getPageSettings(host);
+  const previousStyle = settings.translationStyle;
+  const wasSupported = supported;
+  settings = nextSettings;
+  supported = Boolean(host) && !isSiteExcluded(hostname, settings.excludedSites);
+  // 读取期间可能已从网站管理关闭本站，旧快照不能重新开启翻译。
+  const next = supported && (revision === siteRevision ? listed : enabled);
+  if (next !== enabled) setPageEnabled(next);
+  else if (enabled && restart) void translatePage(true);
+  else if (enabled) applyTranslationStyle(previousStyle);
+  else if (wasSupported !== supported) notifyState();
+}
+
+async function togglePage(): Promise<PageStateResponse> {
+  await ready;
+  if (!supported) return refreshPageState();
+  const next = !enabled;
+  setPageEnabled(next);
+  try {
+    await setPageTranslation(host, next);
+  } catch {
+    await refreshSettings();
+    showNotice("无法保存本站的翻译设置，请重试");
+  }
+  await startup;
   return refreshPageState();
 }
 
@@ -865,26 +896,17 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
   // 弹窗、快捷键和右键菜单都只问顶层框架，子框架应答会让回复取决于哪个框架先返回
   if (!topFrame && message.type !== "TRANSLATE_CURRENT_SELECTION" && message.type !== "SHOW_SELECTION_TRANSLATION") return false;
   if (message.type === "GET_PAGE_STATE") {
-    sendResponse(refreshPageState());
-    return false;
+    void ready.then(() => sendResponse(refreshPageState()));
+    return true;
   }
   if (message.type === "TOGGLE_PAGE") {
     void togglePage().then(sendResponse);
     return true;
   }
-  if (message.type === "RESTART_TRANSLATION") {
-    // 发起方先写存储再发消息，storage 变更回调可能更晚到，重启必须自己读一遍最新设置
-    void getSettings().then((nextSettings) => {
-      settings = nextSettings;
-      return translatePage(true);
-    }).then(sendResponse);
-    return true;
-  }
-  if (message.type === "SETTINGS_UPDATED") {
-    void getSettings().then((nextSettings) => {
-      const previousStyle = settings.translationStyle;
-      settings = nextSettings;
-      applyTranslationStyle(previousStyle);
+  if (message.type === "RESTART_TRANSLATION" || message.type === "SETTINGS_UPDATED") {
+    // 消息可能比存储变化先到，重启前重新确认本站仍然开启。
+    void refreshSettings(message.type === "RESTART_TRANSLATION").then(async () => {
+      await startup;
       sendResponse(refreshPageState());
     });
     return true;
@@ -900,41 +922,22 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
   return false;
 });
 
+const ready = refreshSettings();
+
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
-  void getSettings().then((nextSettings) => {
-    const previousStyle = settings.translationStyle;
-    settings = nextSettings;
-    const wasSupported = supported;
-    supported = !isSiteExcluded(pageHostname(), settings.excludedSites);
-    applyTranslationStyle(previousStyle);
-    if (!supported) {
-      if (active) stopTranslation();
-      return;
-    }
-    // 顶层框架由弹窗直接发消息重启，子框架只能从存储得知语言或服务变了
-    // 之前因语言相同而跳过的框架也要重新评估，否则换了目标语言必须刷新才翻译
-    if (!topFrame && settings.pageTranslationEnabled && (changes.sourceLanguage || changes.targetLanguage || changes.provider)) {
-      void translatePage(true);
-      return;
-    }
-    // 只在开关本身变化或本站重新被允许时跟随，免得每次改设置都重试语言相同而拒绝翻译的页面
-    if (!changes.pageTranslationEnabled && wasSupported) return;
-    if (settings.pageTranslationEnabled && !pageTranslationOn()) void translatePage(false);
-    if (!settings.pageTranslationEnabled && pageTranslationOn()) stopTranslation();
-  });
+  if (!Object.keys(changes).some((key) => Object.hasOwn(DEFAULT_SETTINGS, key))) {
+    if (changes[siteKey]) void ready.then(() => setPageEnabled(supported && changes[siteKey].newValue === true));
+    return;
+  }
+  // 顶层由弹窗发消息重启，子框架只能从存储得知语言或服务变了。
+  const restart = !topFrame && Boolean(changes.sourceLanguage || changes.targetLanguage || changes.provider);
+  void refreshSettings(restart);
 });
 
 // 折叠或懒加载的框架撑开后才具备阅读尺寸，此时再按开关补上翻译
 if (!topFrame) {
   window.addEventListener("resize", () => {
-    if (supported && settings.pageTranslationEnabled && !pageTranslationOn() && readableFrame()) void translatePage(false);
+    if (enabled && !pageTranslationOn() && readableFrame()) void translatePage(false);
   });
 }
-
-void getSettings().then((initialSettings) => {
-  settings = initialSettings;
-  supported = !isSiteExcluded(pageHostname(), settings.excludedSites);
-  // 网页翻译开关打开时，进入网页就开始翻译
-  if (supported && settings.pageTranslationEnabled) void translatePage(false);
-});

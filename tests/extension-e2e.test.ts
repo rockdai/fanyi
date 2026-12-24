@@ -390,7 +390,7 @@ describe("the built extension in Chrome", () => {
     await chinese.waitForFunction(() => document.querySelector(".fanyi-notice")?.textContent === "页面语言与目标语言相同，无需翻译");
     expect(await chinese.evaluate(() => document.querySelectorAll(".fanyi-translation").length)).toBe(0);
     expect(googleRequests.length).toBe(requestsBefore);
-    // 点「翻译」即使本页不需要翻译也会打开全局开关，正文可能在框架里；这里先关掉再继续
+    // 点「翻译」即使本页不需要翻译也会打开本站开关，正文可能在框架里；这里先关掉再继续
     expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: false });
     await chinese.close();
     await page.bringToFront();
@@ -430,7 +430,7 @@ describe("the built extension in Chrome", () => {
     expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ active: false, translatedCount: 0 });
     await traditional.waitForFunction(() => document.querySelector(".fanyi-notice")?.textContent === "页面语言与目标语言相同，无需翻译");
     expect(await traditional.evaluate(() => document.querySelectorAll(".fanyi-translation").length)).toBe(0);
-    // 本页不需要翻译也会打开全局开关，关掉再收尾
+    // 本页不需要翻译也会打开本站开关，关掉再收尾
     expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: false });
 
     await options.bringToFront();
@@ -486,7 +486,7 @@ describe("the built extension in Chrome", () => {
     expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ active: false, translatedCount: 0 });
     await faint.waitForFunction(() => document.querySelector(".fanyi-notice")?.textContent === "页面语言与目标语言相同，无需翻译");
     expect(await faint.evaluate(() => document.querySelectorAll(".fanyi-translation").length)).toBe(0);
-    // 本页不需要翻译也会打开全局开关，关掉再收尾
+    // 本页不需要翻译也会打开本站开关，关掉再收尾
     expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: false });
     await faint.close();
     await page.bringToFront();
@@ -700,20 +700,21 @@ describe("the built extension in Chrome", () => {
     await popup.close();
   }, 30000);
 
-  it("switches the translation service from the popup and keeps every page opened while the switch is on translated", async () => {
+  it("keeps the popup and all tabs of the same host in sync", async () => {
     const popup = await openPopup();
     expect(await popup.inputValue("#provider")).toBe("google");
+    expect(await popup.textContent("#site-host")).toBe(new URL(origin).host);
     await popup.click("#translate-page");
     await settled(6);
     await expect.poll(() => popup.textContent("#translate-page")).toBe("显示原文");
 
-    // 开关是全局的，之后打开的网页自己就开始翻译，不用再点一次
+    // 同一网站的新页面也应自动翻译
     const second = await context.newPage();
     await second.goto(`${origin}/article`);
     await second.waitForFunction(() => document.querySelectorAll(".fanyi-translation").length === 6 && !document.querySelector(".fanyi-translation[data-loading]"), undefined, { timeout: 15000 });
     expect(await second.evaluate(() => document.querySelector("#lead .fanyi-translation, #lead + .fanyi-translation")?.textContent ?? null)).toBe(`译文 ${LEAD}`);
 
-    // 在任意一个标签页关掉，已经打开的网页都恢复原文
+    // 在一个标签页关闭时，同一网站的其他标签页恢复原文
     await second.bringToFront();
     await askActiveTab("TOGGLE_PAGE");
     await second.waitForFunction(() => document.querySelectorAll(".fanyi-translation").length === 0);
@@ -724,7 +725,87 @@ describe("the built extension in Chrome", () => {
     await popup.close();
   }, 30000);
 
-  it("turns the global switch off from a supported page that needs no translation", async () => {
+  it("manages independent hosts live without changing the selection switch or other tabs", async () => {
+    const host = new URL(origin).host;
+    const otherHost = new URL(otherOrigin).host;
+    const options = await openOptions("sites");
+    const hosts = () => options.locator("#translated-sites strong").allTextContents();
+    await options.locator("#no-translated-sites").waitFor();
+    const other = await context.newPage();
+    await other.goto(`${otherOrigin}/frame`);
+    await other.bringToFront();
+    expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ host: otherHost, enabled: false });
+
+    await page.bringToFront();
+    const popup = await openPopup();
+    await popup.click("#translate-page");
+    await settled(6);
+    await expect.poll(hosts).toEqual([host]);
+    await other.bringToFront();
+    expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ enabled: false, active: false, translatedCount: 0 });
+    await other.reload();
+    expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ enabled: false, active: false });
+    const otherPopup = await openPopup();
+    expect(await otherPopup.textContent("#site-host")).toBe(otherHost);
+    expect(await otherPopup.getAttribute("#translate-page", "aria-pressed")).toBe("false");
+    await otherPopup.close();
+    expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: true, active: true });
+    await other.waitForSelector(".fanyi-translation:not([data-loading])");
+    await expect.poll(hosts).toEqual([host, otherHost].sort());
+
+    await options.bringToFront();
+    await options.reload();
+    await expect.poll(hosts).toEqual([host, otherHost].sort());
+    await options.getByRole("button", { name: `关闭 ${host} 的网页翻译` }).click();
+    await expect.poll(hosts).toEqual([otherHost]);
+    await expect.poll(() => popup.getAttribute("#translate-page", "aria-pressed")).toBe("false");
+    expect(await popup.isChecked("#selection-enabled")).toBe(true);
+    expect(await page.title()).toBe(TITLE);
+    expect(await page.locator(".fanyi-translation").count()).toBe(0);
+    expect(await other.locator(".fanyi-translation").textContent()).toBe(`译文 ${FRAMED_TEXT}`);
+    await popup.close();
+
+    await page.bringToFront();
+    await page.reload();
+    expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ enabled: false, active: false });
+    await other.bringToFront();
+    expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: false, active: false });
+    await expect.poll(hosts).toEqual([]);
+    expect(await options.locator("#no-translated-sites").isVisible()).toBe(true);
+    await other.close();
+    await options.close();
+    await page.bringToFront();
+  }, 30000);
+
+  it("keeps subdomains and ports separate and never lets an enabled frame host turn on its parent", async () => {
+    const article = await context.newPage();
+    await article.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      const body = url.pathname === "/embed" ? '<iframe src="https://reader.test/story" width="600" height="200"></iframe>' : FRAME_PAGE;
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body });
+    });
+    await article.goto("https://reader.test/story");
+    await article.bringToFront();
+    expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ host: "reader.test", enabled: true, active: true });
+    await article.waitForSelector(".fanyi-translation:not([data-loading])");
+    for (const url of ["https://news.reader.test/embed", "https://reader.test:8443/story"]) {
+      await article.goto(url);
+      expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ host: new URL(url).host, enabled: false, active: false });
+      expect(await article.locator(".fanyi-translation").count()).toBe(0);
+      if (url.endsWith("/embed")) {
+        await article.frameLocator("iframe").locator("#inner").waitFor();
+        expect(await framedTranslations(article)).toEqual([null]);
+      }
+    }
+    await article.goto("https://reader.test/next?story=1");
+    await article.waitForSelector(".fanyi-translation:not([data-loading])");
+    expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ enabled: true, active: true });
+    expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: false });
+    await article.close();
+    await page.bringToFront();
+  }, 30000);
+
+  it("turns the site switch off from a supported page that needs no translation", async () => {
     expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: true, active: true });
     await settled(6);
     const chinese = await context.newPage();
@@ -732,7 +813,7 @@ describe("the built extension in Chrome", () => {
     await chinese.waitForFunction(() => document.querySelector(".fanyi-notice")?.textContent === "页面语言与目标语言相同，无需翻译");
     await chinese.bringToFront();
 
-    // 这一页因为语言相同没有译文，但全局开关是开的，弹窗照样给出关闭入口
+    // 这一页因为语言相同没有译文，但本站开关是开的，弹窗照样给出关闭入口
     const popup = await openPopup();
     expect(await popup.textContent("#translate-page")).toBe("显示原文");
     await popup.click("#translate-page");
@@ -761,7 +842,7 @@ describe("the built extension in Chrome", () => {
     await chinese.bringToFront();
     const popup = await openPopup();
 
-    // 全局开关开着，换一种目标语言后这一页不用刷新就该有译文
+    // 本站开关开着，换一种目标语言后这一页不用刷新就该有译文
     await popup.selectOption("#target-language", "en");
     await chinese.waitForFunction(() => document.querySelectorAll(".fanyi-translation:not([data-loading])").length === 1, undefined, { timeout: 15000 });
     expect(await chinese.evaluate(() => document.querySelector("#cn .fanyi-translation, #cn + .fanyi-translation")?.textContent ?? null)).toBe("en 译文 这是一段已经是中文的正文。");
@@ -817,8 +898,10 @@ describe("the built extension in Chrome", () => {
     await setOption(options, "#excluded-sites", "127.0.0.1");
     await page.bringToFront();
     await page.waitForFunction(() => document.querySelectorAll(".fanyi-translation").length === 0);
-    expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ active: false, supported: false });
+    expect(await askActiveTab("GET_PAGE_STATE")).toMatchObject({ enabled: false, active: false, supported: false });
+    expect(await askActiveTab("TOGGLE_PAGE")).toMatchObject({ enabled: false, active: false, supported: false });
     expect(await badgeText()).toBe("");
+    await expect.poll(() => options.locator("#translated-sites .local-badge").textContent()).toBe("已排除，暂停翻译");
 
     await options.bringToFront();
     await setOption(options, "#excluded-sites", "");

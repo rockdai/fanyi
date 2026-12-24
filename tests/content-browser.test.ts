@@ -68,10 +68,16 @@ const FIXTURE = `
     storage: {
       onChanged: { addListener: (listener) => storageListeners.push(listener) },
       local: {
-        get: async () => ({ ...settings }),
+        get: async (keys) => Object.fromEntries(Object.entries(settings).filter(([key]) => !keys || keys.includes(key))),
         set: async (patch) => {
           Object.assign(settings, patch);
-          storageListeners.forEach((listener) => listener({}, "local"));
+          const changes = Object.fromEntries(Object.entries(patch).map(([key, newValue]) => [key, { newValue }]));
+          storageListeners.forEach((listener) => listener(changes, "local"));
+        },
+        remove: async (key) => {
+          const oldValue = settings[key];
+          delete settings[key];
+          storageListeners.forEach((listener) => listener({ [key]: { oldValue } }, "local"));
         },
       },
     },
@@ -86,6 +92,7 @@ const FIXTURE = `
   window.__toggle = () => listeners[0]({ type: "TOGGLE_PAGE" }, {}, () => {});
   window.__toggleAsync = () => new Promise((resolve) => listeners[0]({ type: "TOGGLE_PAGE" }, {}, resolve));
   window.__restart = () => listeners[0]({ type: "RESTART_TRANSLATION" }, {}, () => {});
+  window.__restartAsync = () => new Promise((resolve) => listeners[0]({ type: "RESTART_TRANSLATION" }, {}, resolve));
   window.__state = () => new Promise((resolve) => listeners[0]({ type: "GET_PAGE_STATE" }, {}, resolve));
   window.__translation = (id) => {
     const element = document.querySelector("#" + id + " .fanyi-translation, #" + id + " + .fanyi-translation, .fanyi-translation + #" + id);
@@ -221,7 +228,9 @@ let css: string;
 
 async function openPage(settingsLiteral: string, beforeContent?: (fresh: Page) => Promise<void>): Promise<Page> {
   const fresh = await browser.newPage();
-  await fresh.setContent(FIXTURE.replace('const settings = { sourceLanguage: "de", targetLanguage: "en" };', `const settings = ${settingsLiteral};`));
+  const body = FIXTURE.replace('const settings = { sourceLanguage: "de", targetLanguage: "en" };', `const settings = ${settingsLiteral};`);
+  await fresh.route("https://reader.example/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body }));
+  await fresh.goto("https://reader.example/article");
   await fresh.addStyleTag({ content: css });
   await beforeContent?.(fresh);
   await fresh.addScriptTag({ content: bundleText });
@@ -341,8 +350,8 @@ describe("immersive translation in a real page", () => {
 describe("translation settings in a real page", () => {
   const settled = () => page.waitForFunction(() => document.querySelector(".fanyi-translation") && !document.querySelector(".fanyi-translation[data-loading]"));
   const restart = async (patch: Record<string, unknown>) => {
-    await page.evaluate(`__updateSettings(${JSON.stringify(patch)})`);
-    await page.evaluate("__restart()");
+    const { enabled } = await page.evaluate<{ enabled: boolean }>(`__updateSettings(${JSON.stringify(patch)})`);
+    await page.evaluate(enabled ? "__restart()" : "__toggle()");
     await settled();
   };
   const translation = (id: string) => page.evaluate<{ text: string; whiteSpace: string } | null>(`__translation('${id}')`);
@@ -436,7 +445,7 @@ describe("translation settings in a real page", () => {
     await page.waitForFunction(() => document.querySelectorAll(".fanyi-translation").length === 0);
     expect(await page.evaluate("document.title")).toBe("Second article from client-side navigation");
 
-    await page.evaluate("document.title = 'Hello world'; window.__holdRequests = true; __restart()");
+    await page.evaluate("document.title = 'Hello world'; window.__holdRequests = true; __toggle()");
     await page.waitForFunction("window.__pending.some((p) => p.texts[0] === 'Hello world')");
     await page.evaluate("document.title = 'Third article'; window.__holdRequests = false; window.__pending.splice(0).forEach((p) => p.resolve())");
     await settled();
@@ -489,7 +498,7 @@ describe("translation settings in a real page", () => {
     await page.waitForFunction(() => document.querySelector(".fanyi-notice"));
     expect(await page.evaluate("document.querySelector('.fanyi-notice').textContent")).toBe("页面语言与目标语言相同，无需翻译");
     expect(await page.evaluate("__state()")).toMatchObject({ active: false, translatedCount: 0 });
-    // 点「翻译」即使本页不需要翻译也会打开全局开关，正文可能在框架里；这里先关掉再继续
+    // 点「翻译」即使本页不需要翻译也会打开本站开关，正文可能在框架里；这里先关掉再继续
     expect(await page.evaluate("__state()")).toMatchObject({ enabled: true });
     await page.evaluate("__toggle()");
 
@@ -524,7 +533,7 @@ describe("translation settings in a real page", () => {
 
   it("ignores a failure of a request from a round that was already restarted", async () => {
     await page.evaluate("window.__holdRequests = true; __updateSettings({ maxParagraphsPerRequest: 2 })");
-    await page.evaluate("__restart()");
+    await page.evaluate("__toggle()");
     // 三个批次并发在途
     await page.waitForFunction("window.__pending.filter((p) => p.texts.length === 2).length === 3");
     await page.evaluate("__restart()");
@@ -542,7 +551,7 @@ describe("translation settings in a real page", () => {
 
   it("still cancels a startup that is detecting after an older startup has returned", async () => {
     await page.evaluate("window.__holdDetect = true; window.__detected = 'de'; window.__sent.length = 0; __updateSettings({ sourceLanguage: 'auto' })");
-    await page.evaluate("__restart()");
+    await page.evaluate("__toggle()");
     await page.waitForFunction("window.__detections.length === 1");
     await page.evaluate("__restart()");
     await page.waitForFunction("window.__detections.length === 2");
@@ -582,7 +591,7 @@ describe("translation settings in a real page", () => {
     const originalLong = FIXTURE.match(/<p id="long">([^<]+)<\/p>/)?.[1] ?? "";
     const requestCount = () => page.evaluate<number>("window.__sent.filter((m) => m.type === 'TRANSLATE_TEXTS').length");
     await page.evaluate("window.__holdRequests = true; window.__sent.length = 0; window.__cancelled = 0; __updateSettings({ maxCharsPerRequest: 100, minParagraphLength: 300, translateTitle: false })");
-    await page.evaluate("__restart()");
+    await page.evaluate("__toggle()");
     await page.waitForFunction("window.__pending.length === 1");
     expect(await page.evaluate("__toggleAsync()")).toMatchObject({ active: false });
     // 停止时断开在途请求的端口，后台不会再为它重试
@@ -592,7 +601,7 @@ describe("translation settings in a real page", () => {
     expect(await requestCount()).toBe(1);
     expect(await page.evaluate("__state()")).toMatchObject({ active: false, translating: false, translatedCount: 0 });
 
-    await page.evaluate("__restart()");
+    await page.evaluate("__toggle()");
     await page.waitForFunction("window.__pending.length === 1");
     await page.evaluate("__restart()");
     await page.waitForFunction("window.__pending.length === 2");
@@ -625,7 +634,7 @@ describe("translation settings in a real page", () => {
 
   it("keeps translating later batches after one batch fails and leaves failures out of the count", async () => {
     await page.evaluate("window.__failText = 'The paragraph that follows'; window.__sent.length = 0");
-    await page.evaluate("__restart()");
+    await page.evaluate("__toggle()");
     await settled();
     expect(await page.evaluate("document.querySelector('#flex .fanyi-translation, #flex + .fanyi-translation')?.dataset.error")).toBe("true");
     expect(await page.evaluate("document.querySelector('#next .fanyi-translation, #next + .fanyi-translation')?.textContent")).toBe("翻译失败：request failed on purpose 重试");
@@ -646,7 +655,7 @@ describe("translation settings in a real page", () => {
 
   it("pauses after consecutive failed batches, keeps the rest queued and resumes from a retry link", async () => {
     await page.evaluate("window.__failAll = true; window.__sent.length = 0; __updateSettings({ translateTitle: false })");
-    await page.evaluate("__restart()");
+    await page.evaluate("__toggle()");
     await page.waitForFunction(() => document.querySelectorAll(".fanyi-translation[data-error]").length >= 12 && !document.querySelector(".fanyi-translation[data-loading]"));
     await page.waitForTimeout(200);
     const sent = await page.evaluate<number>("window.__sent.filter((m) => m.type === 'TRANSLATE_TEXTS').length");
@@ -671,7 +680,7 @@ describe("translation settings in a real page", () => {
 
   it("still translates a paragraph scrolled into view while a run is paused on failures", async () => {
     await page.evaluate("window.scrollTo(0, 0); window.__holdRequests = true; window.__sent.length = 0; __updateSettings({ maxParagraphsPerRequest: 1, eagerCharacters: 200, translateTitle: false })");
-    await page.evaluate("__restart()");
+    await page.evaluate("__toggle()");
     await page.waitForFunction("window.__pending.length === 3");
     // 等 IntersectionObserver 先把首屏内的懒加载段落排进队列，之后的失败计数才稳定
     await page.waitForTimeout(200);
@@ -1456,14 +1465,54 @@ describe("text-heavy pages", () => {
 });
 
 describe("page load with the translation switch", () => {
+  it("ignores the legacy global switch, parent domains and other ports, including on restart", async () => {
+    const fresh = await openPage('{ pageTranslationEnabled: true, translateFullPage: true, "pageTranslation:example": true, "pageTranslation:reader.example:8080": true }');
+    expect(await fresh.evaluate("__state()")).toMatchObject({ host: "reader.example", enabled: false, active: false });
+    await fresh.evaluate("__restartAsync()");
+    expect(await fresh.evaluate("window.__sent.filter(m => m.type === 'TRANSLATE_TEXTS')")).toEqual([]);
+    expect(await fresh.evaluate("__state()")).toMatchObject({ enabled: false, active: false, translatedCount: 0 });
+    await fresh.close();
+  });
+
+  it("keeps the site off when a pending restart returns a snapshot from before removal", async () => {
+    const fresh = await openPage('{ sourceLanguage: "de", targetLanguage: "en" }');
+    await fresh.evaluate("__toggleAsync()");
+    await fresh.waitForFunction(() => document.querySelector(".fanyi-translation") && !document.querySelector(".fanyi-translation[data-loading]"));
+    await fresh.evaluate(`const read = chrome.storage.local.get;
+      chrome.storage.local.get = async keys => {
+        const snapshot = await read(keys);
+        await new Promise(resolve => window.releaseRead = resolve);
+        return snapshot;
+      };
+      window.__sent.length = 0;
+      window.pendingRestart = __restartAsync();
+      void 0`);
+    await fresh.waitForFunction("window.releaseRead");
+    await fresh.evaluate("chrome.storage.local.remove('pageTranslation:reader.example')");
+    expect(await fresh.evaluate("window.releaseRead(); window.pendingRestart")).toMatchObject({ enabled: false, active: false, translatedCount: 0 });
+    expect(await fresh.evaluate("window.__sent.filter(m => m.type === 'TRANSLATE_TEXTS')")).toEqual([]);
+    await fresh.close();
+  });
+
+  it("cancels pending language detection when the website is disabled elsewhere", async () => {
+    const fresh = await openPage('{ sourceLanguage: "auto", targetLanguage: "en" }');
+    await fresh.evaluate("window.__holdDetect = true; window.__detected = 'de'; __toggle()");
+    await fresh.waitForFunction("window.__detections.length === 1");
+    await fresh.evaluate("chrome.storage.local.remove('pageTranslation:reader.example')");
+    await fresh.evaluate("window.__holdDetect = false; window.__detections.shift()()");
+    expect(await fresh.evaluate("__state()")).toMatchObject({ enabled: false, active: false, translatedCount: 0 });
+    expect(await fresh.evaluate("window.__sent.filter(m => m.type === 'TRANSLATE_TEXTS')")).toEqual([]);
+    await fresh.close();
+  });
+
   it("starts translating on its own only when the switch is on, whatever the scope option says", async () => {
-    const auto = await openPage('{ sourceLanguage: "de", targetLanguage: "en", pageTranslationEnabled: true, translateFullPage: true }');
+    const auto = await openPage('{ sourceLanguage: "de", targetLanguage: "en", "pageTranslation:reader.example": true, translateFullPage: true }');
     await auto.waitForFunction(() => document.querySelector(".fanyi-translation") && !document.querySelector(".fanyi-translation[data-loading]"));
     expect(await auto.evaluate("__state()")).toMatchObject({ active: true, translatedCount: IDS.length });
     expect(await auto.evaluate("Boolean(__translation('far'))")).toBe(true);
     await auto.close();
 
-    const eager = await openPage('{ sourceLanguage: "de", targetLanguage: "en", pageTranslationEnabled: true }');
+    const eager = await openPage('{ sourceLanguage: "de", targetLanguage: "en", "pageTranslation:reader.example": true }');
     await eager.waitForFunction(() => document.querySelector(".fanyi-translation") && !document.querySelector(".fanyi-translation[data-loading]"));
     expect(await eager.evaluate("__state()")).toMatchObject({ active: true });
     await eager.close();

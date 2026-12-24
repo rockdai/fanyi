@@ -36,6 +36,7 @@ export interface TranslationResponse {
 }
 
 export interface PageStateResponse {
+  host: string;
   enabled: boolean;
   active: boolean;
   translating: boolean;

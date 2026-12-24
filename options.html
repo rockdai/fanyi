@@ -119,7 +119,12 @@
 
         <section class="settings-section" id="sites">
           <div class="settings-card">
-            <div class="card-title"><div><h2>排除网站</h2><p>fanyi 不会在以下网站运行，每行填写一个域名。</p></div></div>
+            <div class="card-title"><div><h2>自动翻译的网站</h2><p>同一网站的所有页面共用开关。子域名和不同的非默认端口分别设置。</p></div></div>
+            <ul id="translated-sites" aria-label="自动翻译的网站" aria-live="polite"></ul>
+            <p id="no-translated-sites" hidden>还没有开启的网站。在网页上点击扩展弹窗里的「翻译」即可添加。</p>
+          </div>
+          <div class="settings-card">
+            <div class="card-title"><div><h2>排除网站</h2><p>排除优先于自动翻译，网页翻译和划词翻译都会暂停。每行填写一个域名。</p></div></div>
             <label class="field"><span>域名列表</span><textarea id="excluded-sites" rows="8" placeholder="example.com\nmail.example.org"></textarea><small>支持完整域名和所有子域名。</small></label>
           </div>
         </section>

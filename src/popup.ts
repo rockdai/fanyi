@@ -2,6 +2,7 @@ import type { PageStateResponse, RuntimeMessage } from "./messages";
 import { getSettings, saveSettings, SOURCE_LANGUAGES, TARGET_LANGUAGES, type Settings, type TranslationProvider } from "./settings";
 
 const translateButton = document.querySelector<HTMLButtonElement>("#translate-page")!;
+const siteHost = document.querySelector<HTMLElement>("#site-host")!;
 const selectionToggle = document.querySelector<HTMLInputElement>("#selection-enabled")!;
 const sourceSelect = document.querySelector<HTMLSelectElement>("#source-language")!;
 const targetSelect = document.querySelector<HTMLSelectElement>("#target-language")!;
@@ -10,7 +11,7 @@ const providerHint = document.querySelector<HTMLElement>("#provider-hint")!;
 
 let settings: Settings;
 let activeTab: chrome.tabs.Tab | undefined;
-let pageState: PageStateResponse = { enabled: false, active: false, translating: false, supported: false, translatedCount: 0 };
+let pageState: PageStateResponse = { host: "", enabled: false, active: false, translating: false, supported: false, translatedCount: 0 };
 
 function fillLanguages(): void {
   sourceSelect.replaceChildren(...SOURCE_LANGUAGES.map(({ code, label }) => new Option(label, code)));
@@ -41,7 +42,8 @@ function renderSettings(): void {
 }
 
 function renderPageState(): void {
-  // 按钮跟随全局开关，本页因为语言相同而没有译文时也能从这里关掉翻译
+  siteHost.textContent = pageState.supported ? pageState.host : "";
+  siteHost.title = pageState.host;
   translateButton.setAttribute("aria-pressed", String(pageState.enabled));
   translateButton.disabled = !pageState.supported;
   translateButton.textContent = !pageState.supported ? "当前页面不可用" : pageState.enabled ? "显示原文" : "翻译";
@@ -100,7 +102,7 @@ async function initialize(): Promise<void> {
   try {
     pageState = await sendToTab<PageStateResponse>({ type: "GET_PAGE_STATE" });
   } catch {
-    pageState = { enabled: false, active: false, translating: false, supported: false, translatedCount: 0 };
+    pageState.supported = false;
   }
   renderSettings();
   renderPageState();

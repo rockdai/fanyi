@@ -5,7 +5,6 @@ export type LoadingStyle = "spinner" | "none";
 export type ApiVendor = "none" | "openai" | "deepseek" | "kimi" | "zhipu" | "qwen" | "gemini" | "openrouter" | "vllm";
 
 export interface Settings {
-  pageTranslationEnabled: boolean;
   selectionEnabled: boolean;
   selectionTrigger: SelectionTrigger;
   selectionSourceLanguage: string;
@@ -64,7 +63,6 @@ export function languageName(code: string): string {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  pageTranslationEnabled: false,
   selectionEnabled: true,
   selectionTrigger: "auto",
   selectionSourceLanguage: "auto",
@@ -104,8 +102,35 @@ export function mergeSettings(stored: Partial<Settings>): Settings {
   return settings;
 }
 
+const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
+export const PAGE_TRANSLATION_PREFIX = "pageTranslation:";
+
+// 各网站独立写入，多个标签页同时切换时不会相互覆盖。
+export function pageTranslationKey(host: string): string {
+  return PAGE_TRANSLATION_PREFIX + host;
+}
+
+export function translatedHosts(stored: Record<string, unknown>): string[] {
+  return Object.keys(stored)
+    .filter((key) => key.startsWith(PAGE_TRANSLATION_PREFIX) && stored[key] === true)
+    .map((key) => key.slice(PAGE_TRANSLATION_PREFIX.length))
+    .filter(Boolean)
+    .sort();
+}
+
+export function setPageTranslation(host: string, enabled: boolean): Promise<void> {
+  const key = pageTranslationKey(host);
+  return enabled ? chrome.storage.local.set({ [key]: true }) : chrome.storage.local.remove(key);
+}
+
+export async function getPageSettings(host: string): Promise<{ settings: Settings; enabled: boolean }> {
+  const key = pageTranslationKey(host);
+  const { [key]: enabled, ...stored } = await chrome.storage.local.get([...SETTING_KEYS, key]);
+  return { settings: mergeSettings(stored), enabled: Boolean(host) && enabled === true };
+}
+
 export async function getSettings(): Promise<Settings> {
-  const stored = await chrome.storage.local.get<Partial<Settings>>(null);
+  const stored = await chrome.storage.local.get(SETTING_KEYS);
   return mergeSettings(stored);
 }
 
